@@ -1,0 +1,4 @@
+# optional only — video works without TTS
+edge-tts>=7.0
+
+
