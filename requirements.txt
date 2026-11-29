@@ -1,4 +1,5 @@
-# optional only — video works without TTS
+# 可选依赖: 缺失时自动降级, 不影响出片
+# edge-tts: 真配音(没网或没装时降级为无声+字幕)
 edge-tts>=7.0
-
-
+# pyJianYingDraft: 剪映真草稿(没装时只导出 timeline.json)
+pyJianYingDraft>=0.3
