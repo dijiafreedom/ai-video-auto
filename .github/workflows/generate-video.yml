@@ -1,0 +1,115 @@
+# GitHub 自己跑出片：手机上点一下，GitHub 就生成真视频，不用电脑。
+#
+# 触发方式：
+#   1. 手动：在 GitHub 网页 / GitHub App 里打开 Actions -> Generate video
+#      -> Run workflow，填商品名、一句话、提示词就能跑。
+#   2. 自动：push 改了 projects/*.json 时，只跑本次改动过的项目。
+#
+# 免费：公开仓库的 Actions 不花钱；免费账号每月 2000 分钟，
+# 跑一条 9 秒视频只要 1-2 分钟。
+# 权限最小：只要 contents: read，不写仓库，不用任何 secret / token。
+name: Generate video
+
+on:
+  workflow_dispatch:
+    inputs:
+      project:
+        description: '要跑的项目（projects/ 下的文件）'
+        required: false
+        default: 'demo-canvas.json'
+        type: choice
+        options:
+          - demo-canvas.json
+          - demo-shuibei.json
+          - demo-liangyijia.json
+      name:
+        description: '商品名（留空就用项目里的）'
+        required: false
+        default: ''
+      price:
+        description: '价格，如 29.9元（留空就用项目里的）'
+        required: false
+        default: ''
+      sentence:
+        description: '一句话卖点（留空就用项目里的第一条）'
+        required: false
+        default: ''
+      prompt:
+        description: '提示词，如 年轻活力、快节奏、突出性价比（留空就用项目里的）'
+        required: false
+        default: ''
+      voice:
+        description: '配音'
+        required: false
+        default: 'default'
+        type: choice
+        options:
+          - default
+          - none
+          - zh-CN-YunyangNeural
+  push:
+    paths:
+      - 'projects/*.json'
+
+permissions:
+  contents: read
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # 取两层历史，让脚本能用 git diff 找出本次 push 改了哪个项目
+          fetch-depth: 2
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install ffmpeg and CJK font
+        # runner 默认没有 ffmpeg；中文字体是必须的，否则字幕里的中文会显示成方框
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-noto-cjk
+          ffmpeg -version | head -1
+          fc-list :lang=zh | head -3
+
+      - name: Install optional Python deps (best effort)
+        # edge-tts / pyJianYingDraft 都是可选的：装不上就降级出片，不阻塞
+        run: pip install -r requirements.txt || echo "::warning::可选依赖安装失败，继续降级出片（无声+字幕）"
+
+      - name: Generate video(s)
+        env:
+          GITHUB_EVENT_BEFORE: ${{ github.event.before }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          python3 tools/workflow_render.py \
+            --trigger "${{ github.event_name == 'push' && 'push' || 'dispatch' }}" \
+            --project "${{ inputs.project || 'demo-canvas.json' }}" \
+            --name "${{ inputs.name }}" \
+            --price "${{ inputs.price }}" \
+            --sentence "${{ inputs.sentence }}" \
+            --prompt "${{ inputs.prompt }}" \
+            --voice "${{ inputs.voice || 'default' }}"
+
+      - name: Write job summary
+        if: always()
+        run: |
+          if [ -f output/summary.md ]; then
+            cat output/summary.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "没有生成 output/summary.md，出片步骤失败。" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload videos
+        # 只在出片成功时上传；失败时不把半成品当成功
+        uses: actions/upload-artifact@v4
+        with:
+          name: videos-${{ github.run_number }}
+          path: output/
+          retention-days: 7
+          if-no-files-found: error
