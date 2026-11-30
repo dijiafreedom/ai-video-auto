@@ -98,6 +98,24 @@ python3 export_jianying.py --project projects/demo-shuibei.json --output-dir out
 - 没装 pyJianYingDraft 时只出 timeline.json：`pip install pyJianYingDraft` 装上后重跑一次就有真草稿。
 - timeline.json 里有每段的文本、起止时间、图片和配音文件，照着它在剪映里人工搭时间线也行。
 
+## 第 9 步：无限画布出片（v3，三步就行）
+
+```bash
+./start.sh
+# 打开 http://127.0.0.1:8000/canvas
+# 或者直接打开示例：http://127.0.0.1:8000/canvas?project=demo-canvas.json
+```
+
+1. **放一张图**：点“＋图片”上传，或把商品图直接拖进画布。图会存到 `assets/<商品名>/`，节点上显示缩略图。
+2. **写一句话**：点“＋一句话”，写一句卖点；点节点上的文字就能改，双击空白处也能新建一句话。
+3. **写提示词**：点“＋提示词”，如“年轻活力、快节奏、突出性价比”，也可以点风格小标签快速拼。
+4. 点“▶ 一键出片”，页面上就能预览，点“下载 mp4”拿成片。
+- 画布操作：拖空白处平移，滚轮在光标处缩放，空格键按住拖动也是平移；点节点拖动，连线跟着走；选中节点按 Delete 删除；右下角“适应”一下能看到全部节点。
+- 手机上：单指拖节点、单指拖空白平移、双指缩放，都能用。
+- 预期结果：视频 1080x1920，开头先出一段提示词字幕，然后是你那句话和卖点，背景是你放的那张图；字幕 srt 里也能看到提示词和那句话。
+- 改完不用点保存：800ms 后自动存到 `projects/<商品名>.json`，刷新不丢；同步这个文件 + `assets/` 就能在另一台设备接着做。
+- 示例项目：`/canvas?project=demo-canvas.json` 里已经摆好了图、话、提示词，示例图在 `assets/demo-canvas/product.jpg`，直接点出片就能看到效果。
+
 ## 多端同步：手机和电脑接着做
 
 - 项目就是 `projects/` 下的一个个 project.json，视频在 `output/` 下。
