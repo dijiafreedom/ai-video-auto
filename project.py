@@ -22,7 +22,8 @@ import shutil
 from datetime import datetime
 from pathlib import Path
 
-PROJECT_KEYS = ("name", "price", "points", "images_dir", "voice")
+PROJECT_KEYS = ("name", "price", "points", "images_dir", "voice",
+                "prompt", "images", "canvas")
 
 
 def slugify(name):
@@ -39,14 +40,23 @@ def project_filename(name, fallback="product"):
 
 
 def normalize(data):
-    """商品 dict -> 标准 project dict(只保留已知字段, 补默认值)."""
-    return {
+    """商品 dict -> 标准 project dict(只保留已知字段, 补默认值).
+
+    v3 画布字段也保留: prompt(提示词)、images(图片相对路径列表)、
+    canvas({nodes, edges, camera}, 节点位置/缩放都在里面)。
+    """
+    out = {
         "name": data.get("name", "商品"),
         "price": data.get("price", ""),
         "points": data.get("points") or data.get("selling_points") or [],
         "images_dir": data.get("images_dir") or "",
         "voice": data.get("voice"),  # None = 无声
+        "prompt": data.get("prompt") or "",
+        "images": list(data.get("images") or []),
     }
+    if data.get("canvas"):
+        out["canvas"] = data["canvas"]
+    return out
 
 
 def load_project(path):

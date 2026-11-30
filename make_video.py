@@ -45,7 +45,12 @@ def load_product(path):
 
 
 def build_segments(data):
-    """商品数据 -> (name, segments)."""
+    """商品数据 -> (name, segments).
+
+    v3 画布: 有 prompt 时先加一段提示词开场字幕(字幕里能看到提示词原文),
+    配音语气说明也写进时间线, 以后接大模型时 prompt 就是生成卖点的输入.
+    没 prompt 的 v1/v2 项目行为不变.
+    """
     name = data.get("name", "商品")
     price = data.get("price", "")
     points = data.get("points") or data.get("selling_points") or []
@@ -54,11 +59,40 @@ def build_segments(data):
     segments = [f"{name}，{points[0]}"]
     segments += points[1:]
     segments.append(f"现在下单 {price}，点左下角链接" if price else "点左下角链接，马上带回家")
+    prompt = (data.get("prompt") or "").strip()
+    if prompt:
+        segments = [f"风格：{prompt}"] + segments
     return name, segments
 
 
+def _resolve_one(rel, base_dir):
+    """一条相对图片路径 -> 绝对路径(存在才返回). 依次试 base_dir、仓库根、当前目录."""
+    rel = str(rel)
+    cands = [Path(rel)]
+    if base_dir:
+        cands.insert(0, Path(base_dir) / rel)
+        cands.insert(1, Path(base_dir).parent / rel)
+    for cand in cands:
+        if cand.is_file():
+            return str(cand)
+    return None
+
+
 def resolve_images(data, base_dir):
-    """images_dir 一律按相对路径解析: 先相对 base_dir, 再相对当前目录."""
+    """images_dir 一律按相对路径解析: 先相对 base_dir, 再相对当前目录.
+
+    v3 画布还会传 images: 图片相对路径列表(assets/...), 按顺序做背景轮播,
+    有它就优先用它, 没有才回落到 images_dir 目录.
+    """
+    explicit = data.get("images") or []
+    if explicit:
+        out = []
+        for rel in explicit:
+            hit = _resolve_one(rel, base_dir)
+            if hit:
+                out.append(hit)
+        if out:
+            return out
     img_dir = data.get("images_dir") or ""
     if not img_dir:
         return []
@@ -182,6 +216,7 @@ def plan_timeline(data, voice=None, no_voice=False, voice_dir=None, base_dir=Non
         "total_duration": round(t, 3),
         "has_audio": any(v is not None for v in voice_files),
         "voice_note": note,
+        "prompt": (data.get("prompt") or "").strip(),
     }
 
 

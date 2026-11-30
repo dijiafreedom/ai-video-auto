@@ -28,6 +28,7 @@ from project import list_projects, load_project, project_filename, save_project 
 ROOT = Path(__file__).resolve().parent
 PROJECTS_DIR = ROOT / "projects"
 OUTPUT_DIR = ROOT / "output"
+ASSETS_DIR = ROOT / "assets"  # v3 画布上传的图片, 相对路径 assets/<商品>/xxx.jpg
 VOICES = ["zh-CN-XiaoxiaoNeural", "zh-CN-YunyangNeural", "zh-CN-YunjianNeural"]
 
 HINT = ("第一步: 在下面填商品名和卖点(每行一条), 点“保存为项目”, "
@@ -100,7 +101,9 @@ def form_page(load=None, msg=""):
         f" — {html.escape(d.get('price', ''))}"
         f" (<a href=\"/projects/{html.escape(fn)}\">下载 project.json</a>)</li>"
         for fn, d in projects) or "<li>还没有项目, 填表保存一个吧</li>"
-    body = (f"<p class=\"hint\">{HINT}</p>"
+    body = ("<p class=\"hint\">想在画布上拼图出片? 去 "
+            "<a href=\"/canvas\">无限画布</a>: 放一张图、写一句话、加提示词, 一键出片.</p>"
+            f"<p class=\"hint\">{HINT}</p>"
             + (f"<p>{html.escape(msg)}</p>" if msg else "")
             + "<form method=\"post\" action=\"/generate\">"
             "商品名 <input name=\"name\" required value=\"" + html.escape(data["name"]) + "\">"
@@ -123,6 +126,36 @@ def result_page(out_mp4, srt, timeline, voice_note):
             f"<p><a href=\"/output/{html.escape(str(rel))}\" download>下载 mp4</a> | "
             f"<a href=\"/output/{html.escape(str(srt_rel))}\" download>下载字幕 srt</a></p>")
     return page("生成完成", body)
+
+
+def _json_bytes(obj):
+    return json.dumps(obj, ensure_ascii=False).encode("utf-8")
+
+
+def _parse_multipart(body, ctype):
+    """最小 multipart 解析(只用标准库): 返回 {字段名: (文件名, bytes)}."""
+    import re
+    m = re.search(r"boundary=([^;]+)", ctype or "")
+    if not m:
+        return {}
+    boundary = ("--" + m.group(1).strip().strip('"')).encode()
+    out = {}
+    for part in body.split(boundary):
+        if b"\r\n\r\n" not in part:
+            continue
+        head, data = part.split(b"\r\n\r\n", 1)
+        if data.endswith(b"\r\n"):
+            data = data[:-2]
+        hm = re.search(rb'name="([^"]+)"(?:;\s*filename="([^"]*)")?', head)
+        if hm:
+            out[hm.group(1).decode()] = (hm.group(2).decode() if hm.group(2) else None, data)
+    return out
+
+
+def _safe_filename(name):
+    import re
+    base = re.sub(r"[^0-9a-zA-Z\u4e00-\u9fff_.\-]+", "_", (name or "image").strip())
+    return base.strip("._") or "image.jpg"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -149,8 +182,29 @@ class Handler(BaseHTTPRequestHandler):
             self._send(form_page(load=load, msg=q.get("msg", [""])[0]))
         elif parsed.path == "/tutorial":
             self._send(page("新手教程", md_to_html(ROOT / "docs" / "TUTORIAL.md")))
+        elif parsed.path == "/canvas":
+            self._send((ROOT / "canvas.html").read_bytes(), "text/html; charset=utf-8")
+        elif parsed.path == "/api/canvas":
+            q = urllib.parse.parse_qs(parsed.query)
+            fname = q.get("project", ["demo-canvas.json"])[0]
+            target = (PROJECTS_DIR / fname).resolve()
+            if not str(target).startswith(str(PROJECTS_DIR.resolve())) or not target.is_file():
+                self._send(_json_bytes({"ok": False, "error": "no such project"}),
+                           "application/json")
+                return
+            try:
+                data = load_project(target)
+                self._send(_json_bytes({"ok": True, "name": data["name"],
+                                        "price": data.get("price", ""),
+                                        "voice": data.get("voice"),
+                                        "canvas": data.get("canvas")}),
+                           "application/json")
+            except Exception as e:  # noqa: BLE001
+                self._send(_json_bytes({"ok": False, "error": str(e)}), "application/json")
         elif parsed.path.startswith("/output/"):
             self._serve_file(OUTPUT_DIR, parsed.path[len("/output/"):])
+        elif parsed.path.startswith("/assets/"):
+            self._serve_file(ASSETS_DIR, parsed.path[len("/assets/"):])
         elif parsed.path.startswith("/projects/"):
             self._serve_file(PROJECTS_DIR, parsed.path[len("/projects/"):])
         else:
@@ -165,8 +219,66 @@ class Handler(BaseHTTPRequestHandler):
         self._send(target.read_bytes(), ctype or "application/octet-stream")
 
     def do_POST(self):  # noqa: N802
+        parsed = urllib.parse.urlparse(self.path)
         length = int(self.headers.get("Content-Length", 0))
-        form = urllib.parse.parse_qs(self.rfile.read(length).decode("utf-8"))
+        raw = self.rfile.read(length)
+        # ---- v3 画布接口: JSON / multipart, 在表单解析之前处理 ----
+        if parsed.path == "/api/canvas/save":
+            try:
+                data = json.loads(raw.decode("utf-8"))
+                from project import slugify as _slug
+                fname = data.get("filename") or project_filename(data.get("name", "canvas"))
+                fname = _safe_filename(fname)
+                if not fname.endswith(".json"):
+                    fname += ".json"
+                save_project(PROJECTS_DIR / fname, data)
+                self._send(_json_bytes({"ok": True, "file": fname}), "application/json")
+            except Exception as e:  # noqa: BLE001
+                self._send(_json_bytes({"ok": False, "error": str(e)}), "application/json")
+            return
+        if parsed.path == "/canvas/upload":
+            try:
+                parts = _parse_multipart(raw, self.headers.get("Content-Type", ""))
+                fname, blob = parts.get("image", (None, b""))
+                proj = parts.get("project", (None, b"canvas"))[1].decode("utf-8", "ignore") or "canvas"
+                if not blob:
+                    raise ValueError("没收到图片")
+                from project import slugify as _slug
+                slug = _slug(proj) or "canvas"
+                dest_dir = ASSETS_DIR / slug
+                dest_dir.mkdir(parents=True, exist_ok=True)
+                name = _safe_filename(fname or "image.jpg")
+                dest = dest_dir / name
+                if dest.exists():
+                    dest = dest_dir / (dest.stem + "-" + __import__("time").strftime("%H%M%S") + dest.suffix)
+                dest.write_bytes(blob)
+                rel = f"assets/{slug}/{dest.name}"
+                self._send(_json_bytes({"ok": True, "path": rel, "url": "/" + rel}),
+                           "application/json")
+            except Exception as e:  # noqa: BLE001
+                self._send(_json_bytes({"ok": False, "error": str(e)}), "application/json")
+            return
+        if parsed.path == "/canvas/generate":
+            try:
+                data = json.loads(raw.decode("utf-8"))
+                from project import slugify as _slug
+                fname = project_filename(data.get("name", "canvas"))
+                save_project(PROJECTS_DIR / fname, data)  # 出片即保存, 刷新不丢
+                slug = _slug(data.get("name", "canvas")) or "canvas"
+                out = OUTPUT_DIR / "canvas" / slug / "video.mp4"
+                r = build_product(data, out, voice=data.get("voice"),
+                                  no_voice=not data.get("voice"), base_dir=str(ROOT))
+                rel = out.relative_to(OUTPUT_DIR)
+                srt_rel = Path(r["srt"]).relative_to(OUTPUT_DIR)
+                self._send(_json_bytes({
+                    "ok": True, "video_url": f"/output/{rel}", "srt_url": f"/output/{srt_rel}",
+                    "duration": r["timeline"]["total_duration"],
+                    "segments": len(r["timeline"]["segments"]),
+                    "voice_note": r["voice_note"]}), "application/json")
+            except Exception as e:  # noqa: BLE001
+                self._send(_json_bytes({"ok": False, "error": str(e)}), "application/json")
+            return
+        form = urllib.parse.parse_qs(raw.decode("utf-8"))
         get = lambda k: form.get(k, [""])[0].strip()  # noqa: E731
         data = {
             "name": get("name"),

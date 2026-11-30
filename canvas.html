@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>无限画布出片 — ai-video-auto</title>
+<style>
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;overflow:hidden;font-family:system-ui,-apple-system,"PingFang SC",sans-serif}
+  #topbar{display:flex;gap:8px;align-items:center;padding:8px 10px;background:#fff;border-bottom:1px solid #ddd;flex-wrap:wrap;z-index:10;position:relative}
+  #topbar input,#topbar select{padding:8px;font-size:15px}
+  #topbar input{width:150px}
+  button{min-height:44px;min-width:44px;padding:8px 14px;font-size:15px;cursor:pointer;border:1px solid #ccc;background:#fff;border-radius:8px}
+  button.primary{background:#1677ff;color:#fff;border-color:#1677ff;font-weight:700}
+  button.active{background:#e6f0ff;border-color:#1677ff}
+  #hint{font-size:13px;color:#666}
+  #status{font-size:13px;color:#1677ff}
+  #canvas{position:absolute;inset:52px 0 0 0;overflow:hidden;touch-action:none;background:#fafafa;
+    background-image:radial-gradient(rgba(0,0,0,.18) 1px,transparent 1px);background-size:20px 20px}
+  #world{position:absolute;left:0;top:0;transform-origin:0 0;will-change:transform}
+  #edges{position:absolute;left:0;top:0;overflow:visible;pointer-events:none}
+  .node{position:absolute;background:#fff;border:2px solid #999;border-radius:12px;padding:10px;box-shadow:0 2px 10px rgba(0,0,0,.15);cursor:grab;user-select:none;-webkit-user-select:none}
+  .node.selected{border-color:#1677ff;box-shadow:0 0 0 3px rgba(22,119,255,.25)}
+  .node .kind{font-size:12px;color:#888;margin-bottom:4px}
+  .node .body{font-size:16px;line-height:1.5;outline:none;word-break:break-word}
+  .node .body[contenteditable="true"]{cursor:text;background:#fffbe6}
+  .node img{width:100%;border-radius:8px;display:block}
+  .node .del{position:absolute;top:-12px;right:-12px;width:28px;height:28px;min-width:28px;min-height:28px;padding:0;border-radius:50%;background:#fff;color:#c00;font-size:16px;line-height:1}
+  .node.image{width:260px}.node.text{width:280px}.node.prompt{width:280px;border-color:#b37feb}
+  .node.output{width:240px;border-color:#1677ff;text-align:center}
+  .chip{display:inline-block;border:1px solid #b37feb;border-radius:12px;padding:4px 8px;margin:2px;font-size:13px;background:#f9f0ff}
+  #zoomhud{position:absolute;right:12px;bottom:12px;z-index:10;display:flex;gap:4px;align-items:center;background:#fff;border:1px solid #ddd;border-radius:8px;padding:4px}
+  #zoomhud span{min-width:52px;text-align:center}
+  #result{position:absolute;left:12px;bottom:12px;z-index:10;background:#fff;border:1px solid #ddd;border-radius:8px;padding:10px;max-width:min(92vw,420px);display:none}
+  #result video{width:100%;max-width:220px}
+  #fileInput{display:none}
+</style>
+</head>
+<body>
+<div id="topbar">
+  <b>🎬 画布出片</b>
+  <input id="projName" placeholder="商品名" value="便携折叠水杯">
+  <input id="projPrice" placeholder="价格，如 29.9元" value="29.9元" style="width:110px">
+  <select id="voice"><option value="zh-CN-XiaoxiaoNeural">配音：晓晓</option><option value="zh-CN-YunyangNeural">配音：云扬</option><option value="">无配音</option></select>
+  <button id="addImage">＋图片</button>
+  <button id="addText">＋一句话</button>
+  <button id="addPrompt">＋提示词</button>
+  <button id="toolHand">✋ 平移</button>
+  <button id="generate" class="primary">▶ 一键出片</button>
+  <span id="status">就绪</span>
+  <span id="hint">拖空白处平移 · 滚轮缩放 · 双击空白加一句话 · 点节点文字可改</span>
+  <a href="/">填表版</a> <a href="/tutorial">教程</a>
+</div>
+<div id="canvas">
+  <div id="world">
+    <svg id="edges"></svg>
+    <div id="nodes"></div>
+  </div>
+  <div id="zoomhud">
+    <button id="zoomOut">−</button><span id="zoomLabel">100%</span><button id="zoomIn">＋</button>
+    <button id="zoomFit">适应</button>
+  </div>
+  <div id="result"></div>
+</div>
+<input type="file" id="fileInput" accept="image/*">
+
+<script>
+"use strict";
+/* 设计参考(见 README“设计参考”): tldraw 相机 x/y/z + zoomAtCursor;
+   Excalidraw 点阵背景、滚轮定点缩放、双击改字、1500ms 自动保存、.excalidraw JSON 可携带;
+   Miro V 选/H 平移、触摸单指平移双指缩放、右下角缩放 HUD + 适应全屏;
+   Toonflow 一块画布上文本→图片→视频节点连线成生产链。 */
+const $ = s => document.querySelector(s);
+const canvasEl = $("#canvas"), worldEl = $("#world"), nodesEl = $("#nodes"), edgesEl = $("#edges");
+const ZOOM_STEPS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3];
+const params = new URLSearchParams(location.search);
+const projectFile = params.get("project") || "demo-canvas.json";
+let uid = 0;
+const nid = () => "n" + Date.now().toString(36) + (uid++);
+function starterNodes(){
+  return [
+    {id:nid(),kind:"image",x:60,y:180,w:260,h:220,text:"商品图",image:""},
+    {id:nid(),kind:"text",x:400,y:180,w:280,h:140,text:"食品级硅胶，折叠后只有手机大"},
+    {id:nid(),kind:"prompt",x:760,y:180,w:280,h:140,text:"年轻活力、快节奏、突出性价比"},
+    {id:nid(),kind:"output",x:1120,y:180,w:240,h:140,text:"出片"},
+  ];
+}
+let state = {name:"便携折叠水杯",price:"29.9元",voice:"zh-CN-XiaoxiaoNeural",
+  nodes:starterNodes(),edges:[],camera:{x:40,y:40,zoom:1}};
+function rebuildEdges(){
+  const kinds = state.nodes.map(n=>n.kind);
+  state.edges = [];
+  for(let i=0;i<state.nodes.length-1;i++) state.edges.push({from:state.nodes[i].id,to:state.nodes[i+1].id});
+}
+rebuildEdges();
+let selectedId = null, handMode = false, spaceDown = false;
+let saveTimer = null, dirty = false;
+
+function screenToWorld(cx,cy){ const r=canvasEl.getBoundingClientRect();
+  return {x:(cx-r.left-state.camera.x)/state.camera.zoom, y:(cy-r.top-state.camera.y)/state.camera.zoom}; }
+function applyCamera(){
+  const c=state.camera;
+  worldEl.style.transform = `translate(${c.x}px,${c.y}px) scale(${c.zoom})`;
+  canvasEl.style.backgroundSize = `${20*c.zoom}px ${20*c.zoom}px`;
+  canvasEl.style.backgroundPosition = `${c.x}px ${c.y}px`;
+  $("#zoomLabel").textContent = Math.round(c.zoom*100)+"%";
+}
+function zoomAt(cx,cy,dir){
+  const i = ZOOM_STEPS.reduce((best, v, idx)=>Math.abs(v-state.camera.zoom)<Math.abs(ZOOM_STEPS[best]-state.camera.zoom)?idx:best,0);
+  const ni = Math.min(ZOOM_STEPS.length-1, Math.max(0, i+dir));
+  const nz = ZOOM_STEPS[ni], w = screenToWorld(cx,cy);
+  state.camera.x = cx - canvasEl.getBoundingClientRect().left - w.x*nz;
+  state.camera.y = cy - canvasEl.getBoundingClientRect().top - w.y*nz;
+  state.camera.zoom = nz; applyCamera(); scheduleSave();
+}
+function fitAll(){
+  if(!state.nodes.length) return;
+  const xs=state.nodes.map(n=>n.x), ys=state.nodes.map(n=>n.y),
+        xe=state.nodes.map(n=>n.x+(n.w||260)), ye=state.nodes.map(n=>n.y+(n.h||160));
+  const minX=Math.min(...xs)-40, minY=Math.min(...ys)-40, maxX=Math.max(...xe)+40, maxY=Math.max(...ye)+40;
+  const r=canvasEl.getBoundingClientRect();
+  const z=Math.min(r.width/(maxX-minX), r.height/(maxY-minY), 1.5);
+  state.camera={x:(r.width-(maxX-minX)*z)/2-minX*z, y:(r.height-(maxY-minY)*z)/2-minY*z, zoom:z};
+  applyCamera(); scheduleSave();
+}
+function render(){
+  applyCamera();
+  nodesEl.innerHTML=""; edgesEl.innerHTML="";
+  const byId={}; state.nodes.forEach(n=>byId[n.id]=n);
+  // 连线: 从源节点右中到目标节点左中, 贝塞尔曲线 + 箭头, 拖动时跟着走
+  edgesEl.setAttribute("width","10000"); edgesEl.setAttribute("height","10000");
+  edgesEl.innerHTML = '<defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="#1677ff"/></marker></defs>' +
+    state.edges.map(e=>{ const a=byId[e.from], b=byId[e.to]; if(!a||!b) return "";
+      const x1=a.x+(a.w||260), y1=a.y+((a.h||160)/2), x2=b.x, y2=b.y+((b.h||160)/2), mx=(x1+x2)/2;
+      return `<path d="M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}" stroke="#1677ff" stroke-width="3" fill="none" marker-end="url(#arr)"/>`; }).join("");
+  state.nodes.forEach(n=>{
+    const d=document.createElement("div");
+    d.className="node "+n.kind+(n.id===selectedId?" selected":"");
+    d.dataset.id=n.id; d.style.left=n.x+"px"; d.style.top=n.y+"px";
+    if(n.w) d.style.width=n.w+"px";
+    const label={image:"🖼 图片",text:"💬 一句话",prompt:"✨ 提示词",output:"🎬 出片"}[n.kind]||n.kind;
+    let inner=`<div class="kind">${label}</div>`;
+    if(n.kind==="image"){
+      inner += n.image ? `<img src="${n.image}" alt="商品图">` : `<div style="border:2px dashed #ccc;border-radius:8px;padding:24px;text-align:center;color:#888">点“＋图片”或把图拖进来</div>`;
+      inner += `<div class="body" contenteditable="true" data-field="text">${esc(n.text||"")}</div>`;
+      inner += `<button class="upBtn" style="min-height:36px">换图</button>`;
+    } else if(n.kind==="output"){
+      inner += `<div class="body">${esc(n.text||"出片")}</div><button class="genBtn primary" style="margin-top:8px">▶ 一键出片</button>`;
+    } else if(n.kind==="prompt"){
+      inner += `<div class="body" contenteditable="true" data-field="text">${esc(n.text||"")}</div>
+        <div>${["年轻活力","快节奏","突出性价比","温馨治愈","高端大气"].map(c=>`<span class="chip">${c}</span>`).join("")}</div>
+        <div style="font-size:12px;color:#888">提示词会进 project.json：开场字幕 + 配音语气说明，以后接大模型时就是生成卖点的输入。</div>`;
+    } else {
+      inner += `<div class="body" contenteditable="true" data-field="text">${esc(n.text||"")}</div>`;
+    }
+    inner += `<button class="del" title="删除">×</button>`;
+    d.innerHTML=inner; nodesEl.appendChild(d);
+  });
+  // 事件委托: 删除 / 换图 / 出片 / 提示词 chips
+  nodesEl.querySelectorAll(".del").forEach(b=>b.onclick=e=>{e.stopPropagation(); deleteNode(b.closest(".node").dataset.id);});
+  nodesEl.querySelectorAll(".upBtn").forEach(b=>b.onclick=e=>{e.stopPropagation(); pendingImageNode=b.closest(".node").dataset.id; $("#fileInput").click();});
+  nodesEl.querySelectorAll(".genBtn").forEach(b=>b.onclick=e=>{e.stopPropagation(); generate();});
+  nodesEl.querySelectorAll(".chip").forEach(c=>c.onclick=e=>{e.stopPropagation();
+    const node=state.nodes.find(n=>n.id===c.closest(".node").dataset.id);
+    node.text=(node.text?node.text.replace(/、$/,"")+"、":"")+c.textContent; render(); scheduleSave();});
+  nodesEl.querySelectorAll("[contenteditable]").forEach(el=>{
+    el.addEventListener("input",()=>{ const node=state.nodes.find(n=>n.id===el.closest(".node").dataset.id);
+      if(node){ node.text=el.innerText; scheduleSave(); } });
+    el.addEventListener("pointerdown",e=>e.stopPropagation());
+    el.addEventListener("dblclick",e=>e.stopPropagation());
+  });
+}
+function esc(s){ return String(s??"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;"); }
+function deleteNode(id){ state.nodes=state.nodes.filter(n=>n.id!==id); rebuildEdges(); render(); scheduleSave(); }
+function addNode(kind, wx, wy){
+  const n={id:nid(),kind,x:Math.round((wx??200)/10)*10,y:Math.round((wy??200)/10)*10,w:kind==="image"?260:280,h:160,
+    text:kind==="text"?"一句话卖点":kind==="prompt"?"年轻活力、快节奏、突出性价比":kind==="image"?"商品图":"出片",image:""};
+  state.nodes.push(n); rebuildEdges(); render(); scheduleSave(); return n;
+}
+
+/* ---------- 指针: 节点拖动 / 空白平移 / 双指缩放 (Pointer Events, 鼠标+触摸+笔通用) ---------- */
+const pointers=new Map(); let drag=null, pinch0=null;
+canvasEl.addEventListener("pointerdown", e=>{
+  canvasEl.setPointerCapture(e.pointerId);
+  pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  if(pointers.size===2){ // 双指: 开始缩放平移
+    const [a,b]=[...pointers.values()];
+    pinch0={d:Math.hypot(a.x-b.x,a.y-b.y),cx:(a.x+b.x)/2,cy:(a.y+b.y)/2,cam:{...state.camera}}; drag=null; return;
+  }
+  const nodeEl=e.target.closest(".node");
+  if(nodeEl && !handMode && !spaceDown && e.button!==2){
+    const n=state.nodes.find(x=>x.id===nodeEl.dataset.id); selectedId=n.id; render();
+    drag={type:"node",node:n,startX:e.clientX,startY:e.clientY,origX:n.x,origY:n.y}; return;
+  }
+  drag={type:"pan",startX:e.clientX,startY:e.clientY,origX:state.camera.x,origY:state.camera.y};
+});
+canvasEl.addEventListener("pointermove", e=>{
+  if(!pointers.has(e.pointerId)) return;
+  pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  if(pointers.size===2 && pinch0){
+    const [a,b]=[...pointers.values()];
+    const d=Math.hypot(a.x-b.x,a.y-b.y), cx=(a.x+b.x)/2, cy=(a.y+b.y)/2;
+    const nz=Math.min(4,Math.max(0.1,pinch0.cam.zoom*d/pinch0.d));
+    const r=canvasEl.getBoundingClientRect(), w={x:(pinch0.cx-r.left-pinch0.cam.x)/pinch0.cam.zoom, y:(pinch0.cy-r.top-pinch0.cam.y)/pinch0.cam.zoom};
+    state.camera.zoom=nz; state.camera.x=cx-r.left-w.x*nz; state.camera.y=cy-r.top-w.y*nz;
+    applyCamera(); return;
+  }
+  if(!drag) return;
+  const dx=e.clientX-drag.startX, dy=e.clientY-drag.startY;
+  if(drag.type==="node"){
+    drag.node.x=Math.round((drag.origX+dx/state.camera.zoom)/10)*10;
+    drag.node.y=Math.round((drag.origY+dy/state.camera.zoom)/10)*10;
+    render(); // 连线跟着节点走
+  } else {
+    state.camera.x=drag.origX+dx; state.camera.y=drag.origY+dy; applyCamera();
+  }
+});
+function endPointer(e){
+  pointers.delete(e.pointerId);
+  if(pointers.size<2) pinch0=null;
+  if(drag && drag.type==="node") scheduleSave();
+  if(drag && drag.type==="pan") scheduleSave();
+  drag=null;
+}
+canvasEl.addEventListener("pointerup", endPointer);
+canvasEl.addEventListener("pointercancel", endPointer);
+canvasEl.addEventListener("wheel", e=>{ e.preventDefault(); zoomAt(e.clientX,e.clientY, e.deltaY<0?1:-1); }, {passive:false});
+canvasEl.addEventListener("dblclick", e=>{
+  if(e.target.closest(".node")) return;
+  const w=screenToWorld(e.clientX,e.clientY); addNode("text",w.x,w.y);
+});
+canvasEl.addEventListener("contextmenu", e=>e.preventDefault());
+document.addEventListener("keydown", e=>{
+  if(e.code==="Space" && !e.target.isContentEditable){ spaceDown=true; e.preventDefault(); }
+  if((e.key==="Delete"||e.key==="Backspace") && selectedId && !e.target.isContentEditable) deleteNode(selectedId);
+  if(e.key==="0" && (e.ctrlKey||e.metaKey)){ e.preventDefault(); fitAll(); }
+});
+document.addEventListener("keyup", e=>{ if(e.code==="Space") spaceDown=false; });
+$("#toolHand").onclick=()=>{ handMode=!handMode; $("#toolHand").classList.toggle("active",handMode); };
+$("#zoomIn").onclick=()=>zoomAt(innerWidth/2,innerHeight/2,1);
+$("#zoomOut").onclick=()=>zoomAt(innerWidth/2,innerHeight/2,-1);
+$("#zoomFit").onclick=fitAll;
+$("#addImage").onclick=()=>{ pendingImageNode=null; $("#fileInput").click(); };
+$("#addText").onclick=()=>{ const r=canvasEl.getBoundingClientRect(); const w=screenToWorld(r.left+r.width/2,r.top+r.height/2); addNode("text",w.x,w.y); };
+$("#addPrompt").onclick=()=>{ const r=canvasEl.getBoundingClientRect(); const w=screenToWorld(r.left+r.width/2,r.top+r.height/2); addNode("prompt",w.x,w.y); };
+$("#generate").onclick=generate;
+
+/* ---------- 上传 / 保存 / 加载 / 出片 ---------- */
+let pendingImageNode=null;
+$("#fileInput").addEventListener("change", async e=>{
+  const f=e.target.files[0]; if(!f) return;
+  const w = pendingImageNode ? null : null;
+  const fd=new FormData(); fd.append("image",f);
+  fd.append("project", $("#projName").value.trim()||"canvas");
+  const r=await fetch("/canvas/upload",{method:"POST",body:fd}); const j=await r.json();
+  if(!j.ok){ $("#status").textContent="上传失败："+(j.error||""); return; }
+  let node = pendingImageNode ? state.nodes.find(n=>n.id===pendingImageNode) : null;
+  if(!node){ const rc=canvasEl.getBoundingClientRect(); const p=screenToWorld(rc.left+rc.width/2,rc.top+rc.height/2); node=addNode("image",p.x,p.y); }
+  node.image=j.path; render(); scheduleSave(); $("#status").textContent="图片已上传："+j.path;
+  e.target.value="";
+});
+canvasEl.addEventListener("dragover", e=>e.preventDefault());
+canvasEl.addEventListener("drop", async e=>{
+  e.preventDefault(); const f=e.dataTransfer.files[0]; if(!f) return;
+  const fd=new FormData(); fd.append("image",f); fd.append("project", $("#projName").value.trim()||"canvas");
+  const r=await fetch("/canvas/upload",{method:"POST",body:fd}); const j=await r.json();
+  if(!j.ok) return;
+  const w=screenToWorld(e.clientX,e.clientY); const node=addNode("image",w.x,w.y);
+  node.image=j.path; render(); scheduleSave();
+});
+function collectProject(){
+  const texts=state.nodes.filter(n=>n.kind==="text").map(n=>n.text).filter(Boolean);
+  const prompts=state.nodes.filter(n=>n.kind==="prompt").map(n=>n.text).filter(Boolean);
+  const images=state.nodes.filter(n=>n.kind==="image"&&n.image).map(n=>n.image);
+  return {name:$("#projName").value.trim()||"商品", price:$("#projPrice").value.trim(),
+    points:texts.length?texts:["好物推荐"], images, prompt:prompts.join("、"),
+    voice:$("#voice").value||null, canvas:{nodes:state.nodes,edges:state.edges,camera:state.camera}};
+}
+function scheduleSave(){
+  dirty=true; $("#status").textContent="保存中…";
+  clearTimeout(saveTimer); saveTimer=setTimeout(saveNow,800); // Excalidraw 式防抖自动保存
+}
+async function saveNow(){
+  if(!dirty) return;
+  const p=collectProject();
+  const r=await fetch("/api/canvas/save",{method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({filename:projectFile,...p})});
+  const j=await r.json().catch(()=>({}));
+  if(j.ok){ dirty=false; $("#status").textContent="已保存 "+new Date().toLocaleTimeString()+" · "+(j.file||""); }
+  else $("#status").textContent="保存失败："+(j.error||"");
+}
+async function loadCanvas(){
+  try{
+    const r=await fetch("/api/canvas?project="+encodeURIComponent(projectFile));
+    if(!r.ok) return;
+    const j=await r.json(); if(!j.ok||!j.canvas) return;
+    state.nodes=j.canvas.nodes||state.nodes; state.edges=j.canvas.edges||[];
+    if(j.canvas.camera) state.camera=j.canvas.camera;
+    $("#projName").value=j.name||state.name; $("#projPrice").value=j.price||"";
+    if(j.voice!==undefined) $("#voice").value=j.voice||"";
+  }catch(e){/* 新项目用默认 starter */}
+}
+async function generate(){
+  $("#status").textContent="出片中…"; await saveNow();
+  const p=collectProject();
+  const r=await fetch("/canvas/generate",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(p)});
+  const j=await r.json().catch(()=>({}));
+  if(!j.ok){ $("#status").textContent="出片失败："+(j.error||""); return; }
+  $("#status").textContent=`已出片：${j.duration} 秒`;
+  const box=$("#result"); box.style.display="block";
+  box.innerHTML=`<b>已出片：${j.duration} 秒，${j.segments} 段</b><br><span style="font-size:13px">${j.voice_note||""}</span><br>
+    <video controls src="${j.video_url}"></video><br>
+    <a href="${j.video_url}" download>下载 mp4</a> | <a href="${j.srt_url}" download>下载字幕</a>`;
+}
+["projName","projPrice","voice"].forEach(id=>document.getElementById(id).addEventListener("change",scheduleSave));
+loadCanvas().then(()=>{ render(); fitAll(); });
+</script>
+</body>
+</html>
