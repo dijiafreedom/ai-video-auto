@@ -40,6 +40,17 @@ Windows 双击 `start.bat`，效果一样。浏览器打开 http://127.0.0.1:800
 - 提示词的用处：写进 project.json 的 `prompt` 字段，出片时做两件事——视频开头加一段提示词字幕，配音语气说明里也带上它；以后接大模型时，提示词就是生成卖点的输入（现在先不调模型，文案还是你写的这句话）。
 - 示例：打开 `/canvas?project=demo-canvas.json`，里面已经摆好了图、话、提示词 3 个节点，示例图在 `assets/demo-canvas/product.jpg`，直接点出片就能看到效果。
 
+## 智能体预设：一键套用魔塔提示词，不用存 MD
+
+手机页（`mobile.html`）和画布（`/canvas`）的提示词区都有一排“智能体预设”：**图像提示词工程师、提示词工程师、短视频剪辑指导师、UI 设计师**。点一个，对应智能体的 AGENTS.md 全文就自动填进提示词框，上面显示“已套用”哪个；再点生成就按它出片。不用自己保存 .MD 文件、不用复制粘贴，点风格标签或改提示词会自动清除预设标记。
+
+- 来源：魔塔社区 ModelScope AgentHub，作者 @jnMetaCode，**MIT 协议**：
+  - 图像提示词工程师 https://modelscope.cn/agents/@jnMetaCode/DesignImagePromptEngineer
+  - 提示词工程师 https://modelscope.cn/agents/@jnMetaCode/PromptEngineer
+  - 短视频剪辑指导师 https://modelscope.cn/agents/@jnMetaCode/MarketingShortVideoEditingCoach
+  - UI 设计师 https://modelscope.cn/agents/@jnMetaCode/DesignUiDesigner
+- 预设全文内置在页面文件里（4 个共约 54KB），点按钮/下拉时才从内置数据里取，打开页面不卡；成片预览里提示词字幕只显示前 80 字，完整提示词存在 project.json 的 `prompt` 字段里。
+
 ## GitHub 自己跑出片（手机上，不用电脑）
 
 手机版只能看分镜预览，真视频不用再回电脑跑：GitHub Actions 就是那台电脑。
